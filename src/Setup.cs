@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -51,7 +52,7 @@ partial class Pet {
             StopSpeech();receivedOnce=false;latestTitle="Dot";latestLine="正在连接…";Go();
         }else{Chat=old;botName=name;}
     }
-    // Built-in vector face. No account assets or per-user artwork are bundled.
+    // Custom local atlas first; then bundled Lab Dot art; finally a vector fallback.
     void CreateAvatar(){
         BitmapSource custom=null;
         var skin=System.IO.Path.Combine(dir,"pet.png");
@@ -61,6 +62,25 @@ partial class Pet {
                 if(img.PixelWidth==1536&&img.PixelHeight==2288)custom=img;
             }
         }catch(Exception){custom=null;}
+        bool bundled=custom==null;
+        BitmapSource cross=null;
+        if(bundled)using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("lab-dot-atlas.png")){
+            if(stream!=null){
+                var img=BitmapFrame.Create(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
+                if(img.PixelWidth==1536&&img.PixelHeight==2288)custom=img;
+            }
+        }
+        if(bundled&&custom!=null)using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("lab-dot-cross.png")){
+            if(stream!=null){
+                var sprite=BitmapFrame.Create(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
+                var art=new DrawingVisual();
+                RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
+                using(var paint=art.RenderOpen())paint.DrawImage(sprite,new Rect(3,3,186,198));
+                var tile=new RenderTargetBitmap(192,208,96,96,PixelFormats.Pbgra32);
+                tile.Render(art);tile.Freeze();cross=tile;
+            }
+        }
+        if(testing&&(custom==null||cross==null))throw new InvalidDataException("Missing bundled Lab Dot artwork");
         for(int r=0;r<frames.Length;r++){
             frames[r]=new BitmapSource[speed[r].Length];
             for(int i=0;i<frames[r].Length;i++){
@@ -68,7 +88,7 @@ partial class Pet {
                     var tile=new CroppedBitmap(custom,new Int32Rect(i%8*192,(r+i/8)*208,192,208));tile.Freeze();frames[r][i]=tile;
                     continue;
                 }
-                if(custom!=null){frames[r][i]=frames[Idle][i==1?2:0];continue;}
+                if(custom!=null){frames[r][i]=i==1&&cross!=null?cross:frames[Idle][i==1?2:0];continue;}
                 double cycle=Math.PI*2*i/speed[r].Length;
                 bool run=r==Right||r==Leftward;
                 double bob=run?7*Math.Abs(Math.Sin(cycle)):r==Jump?33*Math.Sin(i*Math.PI/4):3*(1-Math.Cos(cycle));
