@@ -15,6 +15,7 @@ partial class Pet {
             foldTimer.Start();
     }
     void ShowTools(){
+        StopMoving();
         if(bodyOnly){bodyOnly=false;Layout();}
         ArmFold();
     }
@@ -88,7 +89,7 @@ partial class Pet {
         }
     }
     void Tick(object sender,EventArgs e){
-        if(dragging){
+        if(dragging||moving){
             if(Now-lastStep>165){if(anim!=Idle)Play(Idle);else{frame=(frame+1)%6;RenderFrame();}return;}
             if(anim!=walkDir){Play(walkDir);return;}
             frame=(frame+1)%8;RenderFrame();return;
@@ -120,7 +121,7 @@ partial class Pet {
         if(anim!=walkDir)Play(walkDir);
     }
     void BeginDrag(Point p){
-        down=previous=p;homeX=Left;homeY=Top;
+        StopMoving();down=previous=p;homeX=Left;homeY=Top;
         dragging=false;walkDir=Right;turnTime=Now-120;lastStep=Now;
     }
     void DragTo(Point current){
@@ -129,15 +130,15 @@ partial class Pet {
         dragging=true;
         Step(current-previous);previous=current;
         var a=SystemParameters.WorkArea;
-        Left=Math.Round(Math.Max(a.Left-6,Math.Min(a.Right-Width+6,homeX+delta.X)));
-        Top=Math.Round(Math.Max(a.Top,Math.Min(a.Bottom-Height+5,homeY+delta.Y)));
+        Left=Math.Round(Math.Max(a.Left,Math.Min(a.Right-Width,homeX+delta.X)));
+        Top=Math.Round(Math.Max(a.Top,Math.Min(a.Bottom-Height,homeY+delta.Y)));
     }
     void EndDrag(){
         pressed=false;
         if(!dragging)return;
         dragging=false;
         cx=Left+Width/2;floor=Top+size*208.0/192+71;
-        Layout();ArmFold();if(!testing)Save();
+        Layout();ResetOrigin();ArmFold();if(!testing)Save();
         int row=nextAction;nextAction=-1;
         React(row<0?Idle:row);
     }
@@ -232,14 +233,14 @@ partial class Pet {
         waitingForAnswer=state=="waiting";
         if(waitingForAnswer&&!wasWaiting)React(Think);
         bool fresh=state=="answer"&&receivedOnce&&(wasWaiting||different||latestLine!=answer);
-        if(fresh&&Now-lastReply>3200){
+        if(fresh&&!moving&&mode==2&&!bodyOnly&&Now-lastReply>3200){
             lastReply=Now;React(Jump);
         }
         receivedOnce=state!="connected";
         latestTitle=question;latestLine=answer;
         if(different||wasWaiting!=waitingForAnswer)scroll.ScrollToTop();
         if(!dragging){
-            if(mode==2&&fresh&&IsVisible)ShowTools();
+            if(mode==2&&fresh&&IsVisible&&!bodyOnly)ArmFold();
             if(!bodyOnly)Layout();
         }
     }

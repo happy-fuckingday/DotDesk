@@ -25,7 +25,8 @@ partial class Pet {
         if(tray!=null)return;
         trayMenu=new Forms.ContextMenuStrip();
         var toggle=trayMenu.Items.Add("隐藏桌宠",null,(s,e)=>ToggleTray());
-        trayMenu.Opening+=(s,e)=>toggle.Text=IsVisible?"隐藏桌宠":"显示桌宠";
+        trayMenu.Opening+=(s,e)=>{StopMoving();menuActive=true;toggle.Text=IsVisible?"隐藏桌宠":"显示桌宠";};
+        trayMenu.Closed+=delegate{menuActive=false;};
         trayMenu.Items.Add("给 Dot 发消息",null,(s,e)=>{RestorePet();SetMode(1);});
         trayMenu.Items.Add("× 眼睛",null,(s,e)=>{RestorePet();React(Cross);});
         trayMenu.Items.Add(new Forms.ToolStripSeparator());

@@ -19,6 +19,7 @@ using Shape=System.Windows.Shapes.Path;
 
 partial class Pet : Window {
     static string dir=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DotDesk");
+    static string liveProfile=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DotDesk","Profile");
     string place=System.IO.Path.Combine(dir,"placement.txt");
     Canvas root=new Canvas();
     Image pet=new Image();
@@ -59,8 +60,8 @@ partial class Pet : Window {
         double pw=Math.Max(size,resting?(mode==2?cw:142):bar);
         MeasureCard(cw,a.Height-ph-116);
         Width=pw+32;Height=ph+gap+h+28+(mode==2?card.Height+13:0);
-        Left=Math.Round(Math.Max(a.Left-6,Math.Min(a.Right-Width+6,cx-Width/2)));
-        Top=Math.Round(Math.Max(a.Top,Math.Min(a.Bottom-Height+5,floor-ph-71)));
+        Left=Math.Round(Math.Max(a.Left,Math.Min(a.Right-Width,cx-Width/2)));
+        Top=Math.Round(Math.Max(a.Top,Math.Min(a.Bottom-Height,floor-ph-71)));
         pet.Width=size;pet.Height=ph;
         Move(pet,Math.Round((Width-size)/2),5);
         Move(dock,Math.Round((Width-142)/2),Math.Round(5+ph+gap));
@@ -82,18 +83,31 @@ partial class Pet : Window {
         try{Directory.CreateDirectory(dir);File.WriteAllLines(place,new[]{((int)(cx-size/2)).ToString(),((int)(floor-size*208/192-68)).ToString(),size.ToString()});}catch(IOException){}catch(UnauthorizedAccessException){}
     }
     void Info(string msg){status.Text=msg;Layout();}
+    static bool SameTarget(string source){
+        Uri u;return Uri.TryCreate(source,UriKind.Absolute,out u)&&u.GetLeftPart(UriPartial.Path).TrimEnd('/')==Chat;
+    }
     bool AtHome(){
         Uri u;return view.CoreWebView2!=null && Uri.TryCreate(view.CoreWebView2.Source,UriKind.Absolute,out u) && u.GetLeftPart(UriPartial.Path).TrimEnd('/')==Chat;
     }
     async Task ApplyMode(){
-        if(!ready||(!testing&&!AtHome())||mode==0||mode==3||mode==4)return;
-        try{if(mode==1)view.Focus();await view.ExecuteScriptAsync(mode==1?"window.petMode?.(true)":"window.petLatest?.()");}
+        if(!ready||(!testing&&!AtHome())||mode==3||mode==4)return;
+        try{if(mode==1&&IsActive)view.Focus();await view.ExecuteScriptAsync(mode==1?"window.petMode?.(true)":"window.petLatest?.()");}
         catch(InvalidOperationException){}
     }
+    readonly DispatcherTimer syncTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(950)};
+    bool checking,fixtureOk;
+    async void Sync(object sender,EventArgs args){
+        if(!ready||closed||checking||(!testing&&!AtHome()))return;
+        checking=true;
+        try{await view.ExecuteScriptAsync("window.petSync?.()");}
+        catch(InvalidOperationException){}
+        finally{checking=false;}
+    }
     void SetMode(int m){
+        StopMoving();
         if(m==0||m==2){voiceRequested=false;StopSpeech();showCard=m==2;}
         mode=m;bodyOnly=false;Layout();ArmFold();
-        if(m==0)return;
+        if(m==0){if(ready)Dispatcher.BeginInvoke(new Action(async delegate{await ApplyMode();}));return;}
         if(m!=2)Activate();
         if(!init&&!loading)Connect();
         else if(ready){Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(async delegate{await ApplyMode();}));}
@@ -106,8 +120,7 @@ partial class Pet : Window {
     }
     void Login(){
         StopSpeech();ready=false;attempt++;bool loaded=init;SetMode(3);
-        if(!loaded)return;
-        view.CoreWebView2.Navigate("https://chatgpt.com/");
+        if(loaded)view.CoreWebView2.Navigate("https://chatgpt.com/");
     }
     static bool Allowed(string dest){
         Uri u;if(!Uri.TryCreate(dest,UriKind.Absolute,out u)||u.Scheme!="https"||!u.IsDefaultPort)return false;
@@ -124,7 +137,7 @@ partial class Pet : Window {
         if(init||loading||closed)return;
         loading=true;
         try{
-            var env=await CoreWebView2Environment.CreateAsync(null,System.IO.Path.Combine(dir,testing?"TestProfile":"Profile"));
+            var env=await CoreWebView2Environment.CreateAsync(null,testing?System.IO.Path.Combine(dir,"TestProfile"):liveProfile);
             if(closed)return;
             await view.EnsureCoreWebView2Async(env);
             if(closed)return;
@@ -134,10 +147,14 @@ partial class Pet : Window {
             c.Settings.IsGeneralAutofillEnabled=false;c.Settings.AreHostObjectsAllowed=false;
             c.NewWindowRequested+=(s,e)=>{e.Handled=true;if(mode==3&&e.IsUserInitiated&&Allowed(e.Uri))c.Navigate(e.Uri);};
             c.LaunchingExternalUriScheme+=(s,e)=>e.Cancel=true;
+            // Catch file paste before the site's handlers, even if they listen on window.
+            if(!testing)await c.AddScriptToExecuteOnDocumentCreatedAsync(
+                "if(top===window && location.href==="+new JavaScriptSerializer().Serialize(Chat)+
+                "){window.addEventListener('paste',function(e){if(e.isTrusted && e.clipboardData?.files.length && typeof window.petPaste==='function'){e.preventDefault();e.stopImmediatePropagation();window.petPaste?.(e.clipboardData.files[0])}},true)}");
             c.NavigationStarting+=(s,e)=>{
                 if(testing&&e.Uri.StartsWith("data:text/html"))return;
                 if(!Allowed(e.Uri)){e.Cancel=true;return;}
-                ready=false;attempt++;Info("正在连接 Dot…");
+                hasFile=false;ready=false;attempt++;Info("正在连接 Dot…");
             };
             c.SourceChanged+=(s,e)=>{
                 if(!testing&&!AtHome()&&mode!=3)Fail("未进入原私聊  ·  右键桌宠登录或重连");
@@ -149,16 +166,21 @@ partial class Pet : Window {
                 int token=++attempt;
                 string script;
                 using(var sr=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("pill.js")))script=sr.ReadToEnd();
-                string safeName=new JavaScriptSerializer().Serialize(botName);
-                string safePath=new JavaScriptSerializer().Serialize(new Uri(Chat).AbsolutePath);
-                script="if(location.protocol==='data:'||location.href==='about:blank'||(location.origin==='https://chatgpt.com'&&location.pathname.replace(/[/]$/,'')==="+safePath+")){window.dotDeskName="+safeName+";"+script+"}";
+                var serializer=new JavaScriptSerializer();
+                if(testing)script="window.dotDeskName="+serializer.Serialize(botName)+";"+script;
+                else script="if(location.origin==='https://chatgpt.com'&&location.pathname.replace(/[/]$/,'')==="+serializer.Serialize(new Uri(Chat).AbsolutePath)+"){window.dotDeskName="+serializer.Serialize(botName)+";"+script+"}";
                 try{await view.ExecuteScriptAsync(script);}catch{Fail("连接中断  ·  点此重试");return;}
                 await Task.Delay(14500);
                 if(!closed&&token==attempt&&!ready)Fail("尚未连接  ·  点此重试，右键桌宠登录");
             };
             c.WebMessageReceived+=async (s,e)=>{
-                if(closed||(!testing&&(!AtHome()||new Uri(e.Source).GetLeftPart(UriPartial.Path).TrimEnd('/')!=Chat)))return;
+                if(closed||(!testing&&(!AtHome()||!SameTarget(e.Source))))return;
                 string command;try{command=e.TryGetWebMessageAsString();}catch{return;}
+                if(testing&&command=="fixtureOk")fixtureOk=true;
+                if(command=="attached"||command=="detached"){hasFile=command=="attached";return;}
+                if(command=="push"){pendingPush=true;FlushPush();return;}
+                if(command=="sizeError"){Hint("请选择非空、20 MB 以内的文件");return;}
+                if(testing&&command=="fixtureFail"){Application.Current.Shutdown(53);return;}
                 if(command=="ready"){
                     ready=true;if(mode==3)mode=1;
                     Layout();await ApplyMode();
@@ -166,7 +188,7 @@ partial class Pet : Window {
                     if(testing&&!preview)await Check();
                 }
                 if(command.StartsWith("height:")){
-                    int n;if(int.TryParse(command.Substring(7),out n)&&n>=48&&n<=154&&inputHeight!=n){
+                    int n;if(int.TryParse(command.Substring(7),out n)&&n>=48&&n<=250&&inputHeight!=n){
                         inputHeight=n;if(mode==1)Layout();
                     }
                 }
@@ -194,16 +216,16 @@ partial class Pet : Window {
         if(closed)return;
         string ok=await view.ExecuteScriptAsync("document.documentElement.classList.contains('pet-compact') && document.querySelector('[data-pet-editor]').getBoundingClientRect().height===34 && document.querySelector('[data-pet-send]').getBoundingClientRect().width===30");
         await view.ExecuteScriptAsync("document.querySelector('[data-pet-editor]').textContent='新问题';document.querySelector('[data-pet-send]').click()");
-        await Task.Delay(1800);
+        await Task.Delay(2300);
         bool waiting=mode==2&&latestTitle=="新问题"&&latestLine.Contains("等待")&&!stage.IsVisible;
         await view.ExecuteScriptAsync("document.querySelector('section').insertAdjacentHTML('beforeend','<article><h2>Dot</h2>最新回复</article>')");
-        await Task.Delay(1400);
+        await Task.Delay(2300);
         bool open=mode==2&&card.IsVisible&&!stage.IsVisible&&card.Height<=64&&latestTitle=="新问题"&&latestLine=="最新回复";
-        Receive("新问题",new string('字',56),"answer");
+        Receive("新问题",new string('测',56),"answer");
         await Task.Delay(140);
         bool sized=card.Height>=100&&card.Height<=140&&scroll.ScrollableHeight<1;
         await view.ExecuteScriptAsync("document.querySelector('section').lastElementChild.lastChild.textContent='换行测试。'.repeat(480)+'正文结束'");
-        await Task.Delay(1450);
+        await Task.Delay(2300);
         bool full=latestLine.Length>2300&&detail.Text.EndsWith("正文结束")&&scroll.ScrollableHeight>100&&card.Height<=180&&rail.IsVisible;
         scroll.ScrollToEnd();await Task.Delay(150);
         bool end=scroll.VerticalOffset>0&&Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<1;
@@ -242,6 +264,17 @@ partial class Pet : Window {
             if(pet.PointToScreen(new Point(0,0))!=before){Application.Current.Shutdown(31);return;}
         }
         if(!idleOK){Application.Current.Shutdown(23);return;}
+        if(!MotionCheck()){Application.Current.Shutdown(40);return;}
+        await Task.Delay(2200);FoldIfIdle(false);
+        if(!bodyOnly||mode!=0){Application.Current.Shutdown(41);return;}
+        await view.ExecuteScriptAsync("document.querySelector('section').insertAdjacentHTML('beforeend','<article><h2>Dot</h2>单独主动消息</article>')");
+        await Task.Delay(3200);
+        if(mode!=2||bodyOnly||latestTitle!="Dot"||latestLine!="单独主动消息"){
+            Application.Current.Shutdown(latestLine!="单独主动消息"?44:latestTitle!="Dot"?45:pendingPush?46:mode!=2?47:48);return;}
+        SetMode(0);FoldIfIdle(false);
+        await view.ExecuteScriptAsync("const msg=document.querySelector('section').lastElementChild;msg.replaceWith(msg.cloneNode(true))");
+        await Task.Delay(1800);
+        if(!bodyOnly||mode!=0){Application.Current.Shutdown(43);return;}
         SetMode(1);await Task.Delay(200);
         bool single=stage.Height==48;
         await view.ExecuteScriptAsync("const field=document.querySelector('[data-pet-editor]');field.textContent='多行输入'.repeat(90);field.dispatchEvent(new Event('input',{bubbles:true}))");
@@ -252,8 +285,18 @@ partial class Pet : Window {
         TraySetup();
         bool trayOk=tray.Visible&&tray.Icon!=null&&!ShowInTaskbar;
         TrayCleanup();
-        bool voiceOk=true;
-        Application.Current.Shutdown(!voiceOk?22:!face?20:!trayOk?21:!waiting?12:!open?13:!full?14:!end?15:!walking?16:!auto?17:!multiline?18:!sized?19:ok=="true"&&hidden&&single?0:8);
+        // Mimic a rich editor with extra paragraph height, a hard break, and a single Chinese line.
+        await view.ExecuteScriptAsync("field.innerHTML='<p>第一行</p><p>第二行</p>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(300);
+        if(stage.Height!=70){Application.Current.Shutdown(51);return;}
+        await view.ExecuteScriptAsync("field.innerHTML='<p style=\"min-height:34px\">输入框</p>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(300);
+        string centered=await view.ExecuteScriptAsync("(()=>{const r=document.createRange();r.selectNodeContents(field.firstElementChild);const a=r.getBoundingClientRect(),b=document.querySelector('[data-pet-send]').getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)<2})()");
+        if(stage.Height!=48||centered!="true"){Application.Current.Shutdown(52);return;}
+        await view.ExecuteScriptAsync("window.petFixture?.();void 0");
+        for(int i=0;i<125&&!fixtureOk;i++)await Task.Delay(100);
+        if(!fixtureOk){Application.Current.Shutdown(50);return;}
+        Application.Current.Shutdown(!face?20:!trayOk?21:!waiting?12:!open?13:!full?14:!end?15:!walking?16:!auto?17:!multiline?18:!sized?19:ok=="true"&&hidden&&single?0:8);
     }
     void StopSpeech(){
         var old=mic;mic=null;voiceRequested=false;
@@ -310,7 +353,7 @@ partial class Pet : Window {
         testing=test;preview=show;
         Title="DotDesk";
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;AllowsTransparency=true;
-        Background=null;ShowActivated=false;ShowInTaskbar=false;Topmost=true;
+        Background=null;ShowActivated=false;ShowInTaskbar=Environment.GetCommandLineArgs().Contains("--inspect");Topmost=true;
         WindowStartupLocation=WindowStartupLocation.Manual;UseLayoutRounding=true;
         FontFamily=new FontFamily("Microsoft YaHei UI");
         var area=SystemParameters.WorkArea;cx=area.Right-105;floor=area.Bottom-28;
@@ -326,7 +369,7 @@ partial class Pet : Window {
         if(testing&&!preview){cx=area.Left+245;floor=area.Top+220;}
         Content=root;root.Children.Add(pet);
         RenderOptions.SetBitmapScalingMode(pet,BitmapScalingMode.HighQuality);pet.Cursor=Cursors.Hand;
-        pet.ToolTip="Dot  ·  单击展开或收起，拖动换位置，右键设置";
+        pet.ToolTip="DotDesk  ·  单击展开或收起，拖动换位置，右键设置";
         var menu=new ContextMenu();pet.ContextMenu=menu;
         menu.Items.Add(Option("给 Dot 发消息",()=>SetMode(1)));
         menu.Items.Add(Option("显示或收起最近一条",()=>SetMode(mode==2?0:2)));
@@ -335,10 +378,10 @@ partial class Pet : Window {
         menu.Items.Add(new Separator());
         menu.Items.Add(Option("连接原私聊",Go));
         menu.Items.Add(Option("登录或切换账号",Login));
-        if(!testing)menu.Items.Add(Option("更改连接设置",EditTarget));
+        if(!testing)menu.Items.Add(Option("更改连接目标",EditTarget));
         var sizes=new MenuItem{Header="桌宠大小"};
-        foreach(var w in new[]{78,108,150}){int saved=w;sizes.Items.Add(Option(w==78?"小":w==108?"中":"大",()=>{size=saved;Layout();Save();}));}
-        menu.Items.Add(sizes);menu.Items.Add(new Separator());
+        foreach(var w in new[]{78,108,150}){int saved=w;sizes.Items.Add(Option(w==78?"小":w==108?"中":"大",()=>{size=saved;Layout();ResetOrigin();Save();}));}
+        menu.Items.Add(sizes);SetupActivity(menu);menu.Items.Add(new Separator());
         if(!testing)menu.Items.Add(Option("隐藏到托盘",ToggleTray));
         menu.Items.Add(Option("退出桌宠",Close));
         AttachMotion();
@@ -363,12 +406,13 @@ partial class Pet : Window {
         cover.MouseLeftButtonUp+=delegate{if(mic!=null){FinishSpeech();}else if(draft!=null){draft=null;Layout();}else if(!ready)Go();};
         timer.Tick+=Tick;Play(Idle);Layout();AttachFold();
         PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape&&mode>0&&mode!=4){SetMode(mode==1&&showCard?2:0);e.Handled=true;}};
-        Closed+=delegate{closed=true;foldTimer.Stop();timer.Stop();StopSpeech();TrayCleanup();view.Dispose();};
+        Closed+=delegate{closed=true;syncTimer.Stop();locomotion.Stop();StopMoving();foldTimer.Stop();timer.Stop();StopSpeech();TrayCleanup();view.Dispose();};
         Loaded+=async delegate{
-            if(!testing){TraySetup();if(setupNeeded){Login();return;}}
+            syncTimer.Tick+=Sync;syncTimer.Start();
+            if(!testing){TraySetup();if(setupNeeded)Login();else Connect();}
             if(testing||Environment.GetCommandLineArgs().Contains("--compose"))SetMode(1);
             else if(Environment.GetCommandLineArgs().Contains("--latest"))SetMode(2);
-            if(testing&&!preview){await Task.Delay(22000);if(!closed)Application.Current.Shutdown(11);}
+            if(testing&&!preview){await Task.Delay(58000);if(!closed)Application.Current.Shutdown(11);}
             if(!testing&&Environment.GetCommandLineArgs().Contains("--cross")){await Task.Delay(1300);if(!closed&&!dragging)React(Cross);}
         };
     }
@@ -376,8 +420,9 @@ partial class Pet : Window {
         bool test=args.Contains("--check");
         bool show=false;
         bool first;
-        using(var guard=new Mutex(true,@"Local\DotDeskSingle"+(test?"Test":""),out first)){
-            if(!first){MessageBox.Show("DotDesk 已在运行，请查看系统托盘。");return 0;}
+        using(var guard=new Mutex(true,@"Local\DotDeskSingle"+(test?"Test":""),out first))
+        {
+            if(!first)return 0;
             if(test){botName="Dot";Chat="https://chatgpt.com/dots/offline-example";}
             else if(!Configure(false))return 0;
             var app=new Application();var w=new Pet(test,show);
@@ -385,5 +430,3 @@ partial class Pet : Window {
         }
     }
 }
-
-
