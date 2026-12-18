@@ -293,6 +293,34 @@ partial class Pet : Window {
         await Task.Delay(300);
         string centered=await view.ExecuteScriptAsync("(()=>{const r=document.createRange();r.selectNodeContents(field.firstElementChild);const a=r.getBoundingClientRect(),b=document.querySelector('[data-pet-send]').getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)<2})()");
         if(stage.Height!=48||centered!="true"){Application.Current.Shutdown(52);return;}
+        string scrollInput=await view.ExecuteScriptAsync("(()=>{field.focus();field.innerHTML=Array.from({length:9},(_,i)=>'<div>Line '+i+'</div>').join('');const sel=getSelection();const r=document.createRange();r.selectNodeContents(field.lastElementChild);r.collapse(false);sel.removeAllRanges();sel.addRange(r);field.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+        await Task.Delay(350);
+        string endVisible=await view.ExecuteScriptAsync("(()=>{const a=field.lastElementChild.getBoundingClientRect(),b=field.getBoundingClientRect();return field.hasAttribute('data-pet-long')&&field.scrollTop>0&&a.bottom<=b.bottom+1})()");
+        if(stage.Height!=136){Application.Current.Shutdown(56);return;}
+        if(scrollInput!="true"||endVisible!="true"){Application.Current.Shutdown(54);return;}
+        await view.ExecuteScriptAsync("field.innerHTML='<div>One</div><div>Two</div><div>Three</div>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(300);
+        if(stage.Height!=92){Application.Current.Shutdown(55);return;}
+        await view.ExecuteScriptAsync("field.className='tiptap ProseMirror';field.style.setProperty('max-height','45px','important');field.style.setProperty('align-content','end','important');");
+        await view.ExecuteScriptAsync("field.innerHTML='<p>'+String.fromCharCode(27979,35797,22810,34892).repeat(95)+'</p>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(350);
+        if(stage.Height!=136){Application.Current.Shutdown(57);return;}
+        await view.ExecuteScriptAsync("field.firstElementChild.textContent=String.fromCharCode(27979,35797,22810,34892).repeat(Math.floor((field.clientWidth-2)/15/4)+1);field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(350);
+        string cjk=await view.ExecuteScriptAsync("(()=>{const r=document.createRange();r.selectNodeContents(field.firstElementChild);const rects=Array.from(r.getClientRects());const box=field.getBoundingClientRect();return rects.length===2&&field.scrollTop===0&&Math.abs(rects[0].top-box.top-7)<5&&box.bottom-rects.at(-1).bottom<13})()");
+        if(stage.Height!=70||cjk!="true"){Application.Current.Shutdown(58);return;}
+        await view.ExecuteScriptAsync("field.innerHTML='<p style=\"min-height:34px\">输入框</p>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(300);
+        await view.ExecuteScriptAsync("(()=>{field.focus();field.textContent='x'.repeat(500);const r=document.createRange();r.selectNodeContents(field);r.collapse(false);const z=getSelection();z.removeAllRanges();z.addRange(r);for(let i=0;i<20;i++)document.execCommand('delete');})()");
+        await Task.Delay(300);
+        string backspaces=await view.ExecuteScriptAsync("field.textContent.length===480");
+        if(stage.Height!=136||backspaces!="true"){Application.Current.Shutdown(59);return;}
+        await view.ExecuteScriptAsync("(()=>{const r=document.createRange();r.selectNodeContents(field);const z=getSelection();z.removeAllRanges();z.addRange(r);document.execCommand('delete')})()");
+        await Task.Delay(300);
+        string cleared=await view.ExecuteScriptAsync("field.hasAttribute('data-empty')&&field.scrollTop===0");
+        if(stage.Height!=48||cleared!="true"){Application.Current.Shutdown(60);return;}
+        await view.ExecuteScriptAsync("field.innerHTML='<p style=\"min-height:34px\">输入框</p>';field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(300);
         await view.ExecuteScriptAsync("window.petFixture?.();void 0");
         for(int i=0;i<125&&!fixtureOk;i++)await Task.Delay(100);
         if(!fixtureOk){Application.Current.Shutdown(50);return;}
