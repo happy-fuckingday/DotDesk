@@ -1,0 +1,389 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+using System.Speech.Recognition;
+using System.Reflection;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using System.Web.Script.Serialization;
+using Shape=System.Windows.Shapes.Path;
+
+partial class Pet : Window {
+    static string dir=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DotDesk");
+    string place=System.IO.Path.Combine(dir,"placement.txt");
+    Canvas root=new Canvas();
+    Image pet=new Image();
+    Border dock=new Border(),stage=new Border(),cover=new Border();
+    Border card=new Border();
+    TextBlock subject=new TextBlock(),detail=new TextBlock();
+    Shape arrow;
+    string latestTitle="Dot", latestLine="正在连接…";
+    bool showCard;
+    TextBlock status=new TextBlock();
+    WebView2CompositionControl view=new WebView2CompositionControl();
+    DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Render);
+    int anim,frame,size=108,mode,attempt;
+    bool pressed,ready,init,closed,loading,voiceRequested,testing,preview;
+    double cx, floor;
+    SpeechRecognitionEngine mic;
+    string draft;
+    static Brush Hex(string s){return (Brush)new BrushConverter().ConvertFromString(s);}
+    static DropShadowEffect Shadow(){return new DropShadowEffect{BlurRadius=15,ShadowDepth=3,Opacity=.23,Color=Colors.Black};}
+    static Border Glyph(string path,string help,Action action){
+        Border b=new Border{Background=Brushes.Transparent,Width=41,Height=40,CornerRadius=new CornerRadius(20),Cursor=Cursors.Hand,ToolTip=help};
+        b.Child=new Shape{Data=Geometry.Parse(path),Width=22,Height=22,Stretch=Stretch.Uniform,Stroke=Brushes.White,StrokeThickness=1.85,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round};
+        b.MouseEnter+=delegate{b.Background=Hex("#343434");};
+        b.MouseLeave+=delegate{b.Background=Brushes.Transparent;};
+        b.MouseLeftButtonUp+=delegate(object s,MouseButtonEventArgs e){e.Handled=true;action();};return b;
+    }
+    static MenuItem Option(string name,Action action){
+        MenuItem item=new MenuItem{Header=name};item.Click+=delegate{action();};return item;
+    }
+    void Move(FrameworkElement el,double x,double y){Canvas.SetLeft(el,x);Canvas.SetTop(el,y);}
+    void Layout(){
+        Rect a=SystemParameters.WorkArea;
+        bool resting=mode==0||mode==2;
+        double ph=size*208.0/192, gap=11;
+        double bar=Math.Min(mode==3?500:396,a.Width-32);
+        double h=mode==3?Math.Min(596,a.Height-ph-56):mode==4?Math.Min(350,a.Height-ph-56):mode==1?inputHeight:48;
+        double cw=Math.Min(340,a.Width-32);
+        double pw=Math.Max(size,resting?(mode==2?cw:142):bar);
+        MeasureCard(cw,a.Height-ph-116);
+        Width=pw+32;Height=ph+gap+h+28+(mode==2?card.Height+13:0);
+        Left=Math.Round(Math.Max(a.Left-6,Math.Min(a.Right-Width+6,cx-Width/2)));
+        Top=Math.Round(Math.Max(a.Top,Math.Min(a.Bottom-Height+5,floor-ph-71)));
+        pet.Width=size;pet.Height=ph;
+        Move(pet,Math.Round((Width-size)/2),5);
+        Move(dock,Math.Round((Width-142)/2),Math.Round(5+ph+gap));
+        card.Width=cw;Move(card,Math.Round((Width-cw)/2),Math.Round(5+ph+gap+60));
+        card.Visibility=mode==2&&!bodyOnly?Visibility.Visible:Visibility.Collapsed;
+        arrow.RenderTransform=new RotateTransform(mode==2?0:180);
+        Move(stage,Math.Round((Width-bar)/2),Math.Round(5+ph+gap));
+        stage.Width=bar;stage.Height=h;
+        stage.Clip=new RectangleGeometry(new Rect(0,0,bar,h),h==48?24:18,h==48?24:18);
+        dock.Visibility=resting&&!bodyOnly?Visibility.Visible:Visibility.Collapsed;
+        stage.Visibility=resting||bodyOnly?Visibility.Hidden:Visibility.Visible;
+        // Keep the official input at its normal desktop viewport height.
+        double height=mode==3?h:Math.Max(480,h+86);
+        view.Width=bar;view.Height=height;Move(view,0,h-height);
+        cover.Width=bar;cover.Height=h;
+        cover.Visibility=(mode!=3&&(!ready||mic!=null||draft!=null))?Visibility.Visible:Visibility.Collapsed;
+    }
+    void Save(){
+        try{Directory.CreateDirectory(dir);File.WriteAllLines(place,new[]{((int)(cx-size/2)).ToString(),((int)(floor-size*208/192-68)).ToString(),size.ToString()});}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    void Info(string msg){status.Text=msg;Layout();}
+    bool AtHome(){
+        Uri u;return view.CoreWebView2!=null && Uri.TryCreate(view.CoreWebView2.Source,UriKind.Absolute,out u) && u.GetLeftPart(UriPartial.Path).TrimEnd('/')==Chat;
+    }
+    async Task ApplyMode(){
+        if(!ready||(!testing&&!AtHome())||mode==0||mode==3||mode==4)return;
+        try{if(mode==1)view.Focus();await view.ExecuteScriptAsync(mode==1?"window.petMode?.(true)":"window.petLatest?.()");}
+        catch(InvalidOperationException){}
+    }
+    void SetMode(int m){
+        if(m==0||m==2){voiceRequested=false;StopSpeech();showCard=m==2;}
+        mode=m;bodyOnly=false;Layout();ArmFold();
+        if(m==0)return;
+        if(m!=2)Activate();
+        if(!init&&!loading)Connect();
+        else if(ready){Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(async delegate{await ApplyMode();}));}
+    }
+    void Toggle(){SetMode(mode==0||mode==2?1:showCard?2:0);}
+    void Go(){
+        ready=false;attempt++;Info("正在连接 Dot…");
+        SetMode(1);
+        if(init){if(AtHome())view.Reload();else view.CoreWebView2.Navigate(Chat);}
+    }
+    void Login(){
+        StopSpeech();ready=false;attempt++;bool loaded=init;SetMode(3);
+        if(!loaded)return;
+        view.CoreWebView2.Navigate("https://chatgpt.com/");
+    }
+    static bool Allowed(string dest){
+        Uri u;if(!Uri.TryCreate(dest,UriKind.Absolute,out u)||u.Scheme!="https"||!u.IsDefaultPort)return false;
+        foreach(string domain in new[]{"chatgpt.com","openai.com","auth0.com","accounts.google.com","login.live.com","login.microsoftonline.com","appleid.apple.com","account.apple.com","idmsa.apple.com","challenges.cloudflare.com"})
+            if(u.Host==domain||u.Host.EndsWith("."+domain,StringComparison.OrdinalIgnoreCase))return true;
+        return false;
+    }
+    void Fail(string msg){
+        ready=false;voiceRequested=false;StopSpeech();latestTitle="Dot";latestLine=msg;
+        waitingForAnswer=false;React(Sigh);
+        if(mode!=0&&mode!=2)mode=1;ShowTools();Info(msg);
+    }
+    async void Connect(){
+        if(init||loading||closed)return;
+        loading=true;
+        try{
+            var env=await CoreWebView2Environment.CreateAsync(null,System.IO.Path.Combine(dir,testing?"TestProfile":"Profile"));
+            if(closed)return;
+            await view.EnsureCoreWebView2Async(env);
+            if(closed)return;
+            var c=view.CoreWebView2;
+            c.Settings.AreDevToolsEnabled=false;c.Settings.AreDefaultContextMenusEnabled=false;
+            c.Settings.IsStatusBarEnabled=false;c.Settings.IsPasswordAutosaveEnabled=false;
+            c.Settings.IsGeneralAutofillEnabled=false;c.Settings.AreHostObjectsAllowed=false;
+            c.NewWindowRequested+=(s,e)=>{e.Handled=true;if(mode==3&&e.IsUserInitiated&&Allowed(e.Uri))c.Navigate(e.Uri);};
+            c.LaunchingExternalUriScheme+=(s,e)=>e.Cancel=true;
+            c.NavigationStarting+=(s,e)=>{
+                if(testing&&e.Uri.StartsWith("data:text/html"))return;
+                if(!Allowed(e.Uri)){e.Cancel=true;return;}
+                ready=false;attempt++;Info("正在连接 Dot…");
+            };
+            c.SourceChanged+=(s,e)=>{
+                if(!testing&&!AtHome()&&mode!=3)Fail("未进入原私聊  ·  右键桌宠登录或重连");
+            };
+            c.NavigationCompleted+=async (s,e)=>{
+                if(closed)return;
+                if(!e.IsSuccess){if(e.WebErrorStatus!=CoreWebView2WebErrorStatus.OperationCanceled)Fail("连接失败  ·  点此重试");return;}
+                if(!testing&&!AtHome())return;
+                int token=++attempt;
+                string script;
+                using(var sr=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("pill.js")))script=sr.ReadToEnd();
+                string safeName=new JavaScriptSerializer().Serialize(botName);
+                string safePath=new JavaScriptSerializer().Serialize(new Uri(Chat).AbsolutePath);
+                script="if(location.protocol==='data:'||location.href==='about:blank'||(location.origin==='https://chatgpt.com'&&location.pathname.replace(/[/]$/,'')==="+safePath+")){window.dotDeskName="+safeName+";"+script+"}";
+                try{await view.ExecuteScriptAsync(script);}catch{Fail("连接中断  ·  点此重试");return;}
+                await Task.Delay(14500);
+                if(!closed&&token==attempt&&!ready)Fail("尚未连接  ·  点此重试，右键桌宠登录");
+            };
+            c.WebMessageReceived+=async (s,e)=>{
+                if(closed||(!testing&&(!AtHome()||new Uri(e.Source).GetLeftPart(UriPartial.Path).TrimEnd('/')!=Chat)))return;
+                string command;try{command=e.TryGetWebMessageAsString();}catch{return;}
+                if(command=="ready"){
+                    ready=true;if(mode==3)mode=1;
+                    Layout();await ApplyMode();
+                    if(voiceRequested&&mode==1)StartSpeech();
+                    if(testing&&!preview)await Check();
+                }
+                if(command.StartsWith("height:")){
+                    int n;if(int.TryParse(command.Substring(7),out n)&&n>=48&&n<=154&&inputHeight!=n){
+                        inputHeight=n;if(mode==1)Layout();
+                    }
+                }
+                if(command.StartsWith("card:")){
+                    try{
+                        var lines=new JavaScriptSerializer{MaxJsonLength=int.MaxValue}.Deserialize<string[]>(command.Substring(5));
+                        if(lines!=null&&lines.Length==3){
+                            Receive(lines[0],lines[1],lines[2]);
+                        }
+                    }catch(ArgumentException){}
+                }
+                if(command=="reply"&&mode==1){inputHeight=48;SetMode(2);React(Think);}
+                if(command=="options"&&mode==1)SetMode(4);
+                if(command=="input"&&mode==4)SetMode(1);
+                if(command=="esc"&&mode>0)SetMode(mode==4?1:mode==1&&showCard?2:0);
+            };
+            init=true;
+            if(testing)c.NavigateToString("<html><body><section><article><h2>你</h2>旧问题</article><article><h2>Dot</h2>旧回复</article></section><div style='position:absolute;bottom:10px'><button aria-label='添加文件等内容'>+</button><div style='width:200px;height:26px' contenteditable='true'></div><button aria-label='发送' onclick=\"document.querySelector('section').insertAdjacentHTML('beforeend','<article><h2>你</h2>新问题</article>');document.querySelector('[contenteditable]').innerText='';\">Send</button></div></body></html>");
+            else if(mode==3)c.Navigate("https://chatgpt.com/");else c.Navigate(Chat);
+        }catch(Exception ex){Fail("组件启动失败  ·  "+ex.GetType().Name);if(testing)Application.Current.Shutdown(7);}
+        finally{loading=false;}
+    }
+    async Task Check(){
+        await Task.Delay(300);
+        if(closed)return;
+        string ok=await view.ExecuteScriptAsync("document.documentElement.classList.contains('pet-compact') && document.querySelector('[data-pet-editor]').getBoundingClientRect().height===34 && document.querySelector('[data-pet-send]').getBoundingClientRect().width===30");
+        await view.ExecuteScriptAsync("document.querySelector('[data-pet-editor]').textContent='新问题';document.querySelector('[data-pet-send]').click()");
+        await Task.Delay(1800);
+        bool waiting=mode==2&&latestTitle=="新问题"&&latestLine.Contains("等待")&&!stage.IsVisible;
+        await view.ExecuteScriptAsync("document.querySelector('section').insertAdjacentHTML('beforeend','<article><h2>Dot</h2>最新回复</article>')");
+        await Task.Delay(1400);
+        bool open=mode==2&&card.IsVisible&&!stage.IsVisible&&card.Height<=64&&latestTitle=="新问题"&&latestLine=="最新回复";
+        Receive("新问题",new string('字',56),"answer");
+        await Task.Delay(140);
+        bool sized=card.Height>=100&&card.Height<=140&&scroll.ScrollableHeight<1;
+        await view.ExecuteScriptAsync("document.querySelector('section').lastElementChild.lastChild.textContent='换行测试。'.repeat(480)+'正文结束'");
+        await Task.Delay(1450);
+        bool full=latestLine.Length>2300&&detail.Text.EndsWith("正文结束")&&scroll.ScrollableHeight>100&&card.Height<=180&&rail.IsVisible;
+        scroll.ScrollToEnd();await Task.Delay(150);
+        bool end=scroll.VerticalOffset>0&&Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<1;
+        FoldIfIdle(false);
+        bool idleOK=bodyOnly&&!dock.IsVisible&&!stage.IsVisible&&!card.IsVisible&&pet.IsVisible;
+        ShowTools();idleOK&=dock.IsVisible&&card.IsVisible;
+        BeginDrag(new Point(0,0));DragTo(new Point(35,0));
+        bool right=anim==Right&&dragging;
+        await Task.Delay(85);DragTo(new Point(65,2));await Task.Delay(65);
+        right=right&&anim==Right&&frame>0;
+        DragTo(new Point(20,5));bool left=anim==Leftward;EndDrag();
+        bool walking=left&&right&&!dragging&&anim==Idle;
+        nextIdle=0;frame=0;Tick(this,EventArgs.Empty);
+        bool auto=anim!=Idle;
+        foreach(var strip in frames)foreach(var tile in strip){
+            var img=new FormatConvertedBitmap(tile,PixelFormats.Bgra32,null,0);
+            byte[] buf=new byte[192*208*4];img.CopyPixels(buf,192*4,0);
+            int count=0;for(int k=3;k<buf.Length;k+=4)if(buf[k]>128)count++;
+            if(count<2000)auto=false;
+        }
+        SetMode(0);bool hidden=stage.Visibility==Visibility.Hidden;
+        FoldIfIdle(false);idleOK&=bodyOnly&&!dock.IsVisible&&pet.IsVisible;
+        ShowTools();idleOK&=dock.IsVisible&&!card.IsVisible;
+        if(Environment.GetCommandLineArgs().Contains("--idle-check")){
+            // Let the preceding card-to-toolbar resize reach the compositor first.
+            await Task.Delay(250);ArmFold();
+            var before=pet.PointToScreen(new Point(0,0));
+            await Task.Delay(4300);
+            if(!dock.IsVisible||bodyOnly){Application.Current.Shutdown(24);return;}
+            await Task.Delay(1050);
+            if(!bodyOnly){Application.Current.Shutdown(IsMouseOver?25:foldTimer.IsEnabled?26:27);return;}
+            if(!pet.IsVisible||dock.IsVisible||card.IsVisible){Application.Current.Shutdown(28);return;}
+            if(pet.PointToScreen(new Point(0,0))!=before){Application.Current.Shutdown(29);return;}
+            pet.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=Mouse.MouseEnterEvent});
+            if(!dock.IsVisible){Application.Current.Shutdown(30);return;}
+            if(pet.PointToScreen(new Point(0,0))!=before){Application.Current.Shutdown(31);return;}
+        }
+        if(!idleOK){Application.Current.Shutdown(23);return;}
+        SetMode(1);await Task.Delay(200);
+        bool single=stage.Height==48;
+        await view.ExecuteScriptAsync("const field=document.querySelector('[data-pet-editor]');field.textContent='多行输入'.repeat(90);field.dispatchEvent(new Event('input',{bubbles:true}))");
+        await Task.Delay(350);
+        bool multiline=stage.Height>48&&stage.Height<=136;
+        React(Cross);await Task.Delay(300);
+        bool face=anim==Cross&&frame==1&&pet.Source==frames[Cross][1];
+        TraySetup();
+        bool trayOk=tray.Visible&&tray.Icon!=null&&!ShowInTaskbar;
+        TrayCleanup();
+        bool voiceOk=true;
+        Application.Current.Shutdown(!voiceOk?22:!face?20:!trayOk?21:!waiting?12:!open?13:!full?14:!end?15:!walking?16:!auto?17:!multiline?18:!sized?19:ok=="true"&&hidden&&single?0:8);
+    }
+    void StopSpeech(){
+        var old=mic;mic=null;voiceRequested=false;
+        if(old!=null){try{old.RecognizeAsyncCancel();old.Dispose();}catch{}}
+    }
+    void FinishSpeech(){
+        if(mic==null)return;
+        status.Text="正在转写…";
+        try{mic.RecognizeAsyncStop();}catch(InvalidOperationException){StopSpeech();Layout();}
+    }
+    async void StartSpeech(){
+        if(mic!=null){FinishSpeech();return;}
+        voiceRequested=true;SetMode(1);if(!ready)return;
+        voiceRequested=false;
+        await ApplyMode();
+        if(closed||mode!=1||mic!=null)return;
+        try{
+            var lang=SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault(r=>r.Culture.Name=="zh-CN");
+            if(lang==null){Hint("这台电脑尚未安装简体中文语音识别");return;}
+            var rec=new SpeechRecognitionEngine(lang);mic=rec;
+            rec.LoadGrammar(new DictationGrammar());
+            rec.InitialSilenceTimeout=TimeSpan.FromSeconds(8);
+            rec.EndSilenceTimeout=TimeSpan.FromMilliseconds(950);
+            rec.EndSilenceTimeoutAmbiguous=TimeSpan.FromMilliseconds(1400);
+            if(testing){StopSpeech();return;}
+            rec.SetInputToDefaultAudioDevice();
+            long lastMeter=-200;
+            rec.AudioLevelUpdated+=(s,e)=>{
+                if(Now-lastMeter<120)return;
+                lastMeter=Now;
+                Dispatcher.BeginInvoke(new Action(delegate{
+                    if(mic==rec)status.Text="正在听  "+new string('▮',Math.Max(1,Math.Min(9,1+e.AudioLevel/6)))+"   ·   点此结束";
+                }));
+            };
+            rec.RecognizeCompleted+=(s,e)=>Dispatcher.BeginInvoke(new Action(async delegate{
+                if(mic!=rec)return;
+                string result=e.Error!=null||e.Cancelled||e.Result==null?null:e.Result.Text;
+                StopSpeech();Layout();
+                if(!String.IsNullOrEmpty(result)&&(AtHome()||testing)&&mode==1&&ready){
+                    try{
+                        view.Focus();
+                        string inserted=await view.ExecuteScriptAsync("window.petWrite?.("+new JavaScriptSerializer().Serialize(result)+")");
+                        if(inserted!="true")Hint("未能写入草稿，请检查连接后重试");
+                    }catch(InvalidOperationException){if(!closed)Hint("未能写入草稿，请重连");}
+                }else Hint(e.Error!=null?"听写出错，请检查默认录音设备":"没听清，请再试一次");
+            }));
+            Info("正在听…   ·   点此结束");React(Listen);rec.RecognizeAsync(RecognizeMode.Single);
+        }catch{StopSpeech();Hint("未能启用中文听写，请检查麦克风");}
+    }
+    async void Hint(string msg){
+        draft=msg;Info(msg);await Task.Delay(2400);if(draft==msg&&!closed){draft=null;Layout();}
+    }
+    Pet(bool test,bool show){
+        testing=test;preview=show;
+        Title="DotDesk";
+        WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;AllowsTransparency=true;
+        Background=null;ShowActivated=false;ShowInTaskbar=false;Topmost=true;
+        WindowStartupLocation=WindowStartupLocation.Manual;UseLayoutRounding=true;
+        FontFamily=new FontFamily("Microsoft YaHei UI");
+        var area=SystemParameters.WorkArea;cx=area.Right-105;floor=area.Bottom-28;
+        try{
+            if(File.Exists(place)){
+                var p=File.ReadAllLines(place);int x,y,w;
+                if(p.Length==3&&int.TryParse(p[0],out x)&&int.TryParse(p[1],out y)&&int.TryParse(p[2],out w)&&(w==78||w==108||w==150)){
+                    size=w;cx=x+w/2;floor=y+w*208/192+68;
+                }
+            }
+        }catch{}
+        CreateAvatar();
+        if(testing&&!preview){cx=area.Left+245;floor=area.Top+220;}
+        Content=root;root.Children.Add(pet);
+        RenderOptions.SetBitmapScalingMode(pet,BitmapScalingMode.HighQuality);pet.Cursor=Cursors.Hand;
+        pet.ToolTip="Dot  ·  单击展开或收起，拖动换位置，右键设置";
+        var menu=new ContextMenu();pet.ContextMenu=menu;
+        menu.Items.Add(Option("给 Dot 发消息",()=>SetMode(1)));
+        menu.Items.Add(Option("显示或收起最近一条",()=>SetMode(mode==2?0:2)));
+        menu.Items.Add(Option("中文听写",StartSpeech));
+        menu.Items.Add(Option("× 眼睛",()=>React(Cross)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Option("连接原私聊",Go));
+        menu.Items.Add(Option("登录或切换账号",Login));
+        if(!testing)menu.Items.Add(Option("更改连接设置",EditTarget));
+        var sizes=new MenuItem{Header="桌宠大小"};
+        foreach(var w in new[]{78,108,150}){int saved=w;sizes.Items.Add(Option(w==78?"小":w==108?"中":"大",()=>{size=saved;Layout();Save();}));}
+        menu.Items.Add(sizes);menu.Items.Add(new Separator());
+        if(!testing)menu.Items.Add(Option("隐藏到托盘",ToggleTray));
+        menu.Items.Add(Option("退出桌宠",Close));
+        AttachMotion();
+        dock.Width=142;dock.Height=48;dock.Background=Hex("#191919");dock.CornerRadius=new CornerRadius(24);dock.Effect=Shadow();
+        var icons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+        icons.Children.Add(Glyph("M12 4 H7 Q3 4 3 8 V17 Q3 21 7 21 H16 Q20 21 20 17 V13 M9 15 L10 11 L18 3 Q20 1 22 3 Q24 5 22 7 L14 15 L9 16 Z","给 Dot 发消息",()=>SetMode(1)));
+        icons.Children.Add(new Border{Width=1,Height=23,Background=Hex("#383838"),Margin=new Thickness(2,0,2,0)});
+        icons.Children.Add(Glyph("M3 10 V14 M7 4 V20 M11 7 V17 M15 2 V22 M19 8 V16 M23 11 V13","中文听写 · 确认后发送",StartSpeech));
+        icons.Children.Add(new Border{Width=1,Height=23,Background=Hex("#383838"),Margin=new Thickness(2,0,2,0)});
+        var fold=Glyph("M1 1 L9 9 L17 1","显示或收起最近一条",()=>SetMode(mode==2?0:2));
+        arrow=(Shape)fold.Child;arrow.Width=15;arrow.Height=9;arrow.RenderTransformOrigin=new Point(.5,.5);icons.Children.Add(fold);
+        dock.Child=icons;root.Children.Add(dock);
+        card.Height=60;card.Background=Hex("#343434");card.CornerRadius=new CornerRadius(30);
+        card.BorderBrush=Hex("#505050");card.BorderThickness=new Thickness(1);card.Effect=Shadow();
+        BuildCard();
+        var inside=new Canvas{Background=Hex("#191919")};stage.Child=inside;root.Children.Add(stage);
+        view.DefaultBackgroundColor=System.Drawing.Color.FromArgb(255,25,25,25);
+        inside.Children.Add(view);
+        status.Foreground=Hex("#EAEAEA");status.FontSize=14;status.VerticalAlignment=VerticalAlignment.Center;
+        status.HorizontalAlignment=HorizontalAlignment.Center;status.Text="正在连接 Dot…";
+        cover.Child=status;cover.Background=Hex("#191919");cover.Cursor=Cursors.Hand;inside.Children.Add(cover);
+        cover.MouseLeftButtonUp+=delegate{if(mic!=null){FinishSpeech();}else if(draft!=null){draft=null;Layout();}else if(!ready)Go();};
+        timer.Tick+=Tick;Play(Idle);Layout();AttachFold();
+        PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape&&mode>0&&mode!=4){SetMode(mode==1&&showCard?2:0);e.Handled=true;}};
+        Closed+=delegate{closed=true;foldTimer.Stop();timer.Stop();StopSpeech();TrayCleanup();view.Dispose();};
+        Loaded+=async delegate{
+            if(!testing){TraySetup();if(setupNeeded){Login();return;}}
+            if(testing||Environment.GetCommandLineArgs().Contains("--compose"))SetMode(1);
+            else if(Environment.GetCommandLineArgs().Contains("--latest"))SetMode(2);
+            if(testing&&!preview){await Task.Delay(22000);if(!closed)Application.Current.Shutdown(11);}
+            if(!testing&&Environment.GetCommandLineArgs().Contains("--cross")){await Task.Delay(1300);if(!closed&&!dragging)React(Cross);}
+        };
+    }
+    [STAThread] static int Main(string[] args){
+        bool test=args.Contains("--check");
+        bool show=false;
+        bool first;
+        using(var guard=new Mutex(true,@"Local\DotDeskSingle"+(test?"Test":""),out first)){
+            if(!first){MessageBox.Show("DotDesk 已在运行，请查看系统托盘。");return 0;}
+            if(test){botName="Dot";Chat="https://chatgpt.com/dots/offline-example";}
+            else if(!Configure(false))return 0;
+            var app=new Application();var w=new Pet(test,show);
+            return app.Run(w);
+        }
+    }
+}
+
+

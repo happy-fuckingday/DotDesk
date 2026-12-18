@@ -1,0 +1,8 @@
+.deps/
+*.exe
+*.dll
+*.pdb
+Profile/
+target.txt
+placement.txt
+pet.png
