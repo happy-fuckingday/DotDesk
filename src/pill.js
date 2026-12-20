@@ -3,7 +3,7 @@
  window.__dotStyle=true;
  const style=document.createElement('style');
  style.textContent=`
- html.pet-compact,html.pet-compact body { background:#191919!important; color-scheme:dark!important; }
+ html.pet-compact,html.pet-compact body { background:transparent!important; color-scheme:dark!important; }
  .pet-compact body * { visibility:hidden!important }
  .pet-compact [data-pet-shell],.pet-compact [data-pet-controls] * { transform:none!important;filter:none!important;perspective:none!important;contain:none!important;clip-path:none!important }
  .pet-compact [data-pet-editor],.pet-compact [data-pet-editor] *,
@@ -373,7 +373,7 @@
    if(previewPanel)previewPanel.style.bottom=(14+h)+'px';
    if(total!==inputSize){inputSize=total;post('height:'+total)}
  }
- window.petMode=small=>{if(!small)restoreEditor();compact=small;if(!guard)previewControls();guard.hidden=!small;root.classList.toggle('pet-compact',compact&&ready);if(ready&&small){editor.focus({preventScroll:true});empty();inputSize=0;resizeEditor();requestAnimationFrame(resizeEditor);setTimeout(resizeEditor,200)}};
+ window.petMode=small=>{if(small){update();if(!ready||!editor?.isConnected||!plus?.isConnected||!send?.isConnected)return false;}if(!small)restoreEditor();compact=small;if(!guard)previewControls();guard.hidden=!small;root.classList.toggle('pet-compact',compact&&ready);if(ready&&small){editor.focus({preventScroll:true});empty();inputSize=0;resizeEditor();requestAnimationFrame(resizeEditor);setTimeout(resizeEditor,200)}return root.classList.contains('pet-compact')};
  window.petWrite=s=>{
     if(!ready||!editor.isConnected||!compact||location.pathname!==window.__dotPath)return false;
     editor.focus();
@@ -494,7 +494,7 @@
    seen.add(key);
    if(seen.size>80)seen.delete(seen.values().next().value);
  }
- window.petSync=()=>{if(home()){update();latest()}};
+ window.petSync=()=>{if(!home())return false;update();latest();return !!(compact&&editor?.isConnected&&plus?.isConnected&&send?.isConnected&&root.classList.contains('pet-compact'))};
 
  setInterval(()=>{if(document.visibilityState==='visible')window.petSync()},2000);
  function queueLatest(){

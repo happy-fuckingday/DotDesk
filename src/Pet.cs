@@ -50,6 +50,7 @@ partial class Pet : Window {
         MenuItem item=new MenuItem{Header=name};item.Click+=delegate{action();};return item;
     }
     void Move(FrameworkElement el,double x,double y){Canvas.SetLeft(el,x);Canvas.SetTop(el,y);}
+    bool compactVisible;
     void Layout(){
         Rect a=SystemParameters.WorkArea;
         bool resting=mode==0||mode==2;
@@ -76,8 +77,9 @@ partial class Pet : Window {
         // Keep the official input at its normal desktop viewport height.
         double height=mode==3?h:Math.Max(480,h+86);
         view.Width=bar;view.Height=height;Move(view,0,h-height);
+        view.Visibility=mode==1&&!compactVisible?Visibility.Hidden:Visibility.Visible;
         cover.Width=bar;cover.Height=h;
-        cover.Visibility=(mode!=3&&(!ready||mic!=null||draft!=null))?Visibility.Visible:Visibility.Collapsed;
+        cover.Visibility=(mode!=3&&(!ready||mode==1&&!compactVisible||mic!=null||draft!=null))?Visibility.Visible:Visibility.Collapsed;
     }
     void Save(){
         try{Directory.CreateDirectory(dir);File.WriteAllLines(place,new[]{((int)(cx-size/2)).ToString(),((int)(floor-size*208/192-68)).ToString(),size.ToString()});}catch(IOException){}catch(UnauthorizedAccessException){}
@@ -91,21 +93,33 @@ partial class Pet : Window {
     }
     async Task ApplyMode(){
         if(!ready||(!testing&&!AtHome())||mode==3||mode==4)return;
-        try{if(mode==1&&IsActive)view.Focus();await view.ExecuteScriptAsync(mode==1?"window.petMode?.(true)":"window.petLatest?.()");}
-        catch(InvalidOperationException){}
+        try{
+            bool composing=mode==1;
+            if(composing&&IsActive)view.Focus();
+            string value=await view.ExecuteScriptAsync(composing?"window.petMode?.(true)":"window.petLatest?.()");
+            if(mode==1&&composing){compactVisible=value=="true";Layout();if(compactVisible&&IsActive)view.Focus();}
+        }
+        catch(InvalidOperationException){if(mode==1){compactVisible=false;Layout();}}
     }
     readonly DispatcherTimer syncTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(950)};
     bool checking,fixtureOk;
     async void Sync(object sender,EventArgs args){
         if(!ready||closed||checking||(!testing&&!AtHome()))return;
         checking=true;
-        try{await view.ExecuteScriptAsync("window.petSync?.()");}
+        try{
+            string state=await view.ExecuteScriptAsync("window.petSync?.()");
+            if(mode==1&&compactVisible!=(state=="true")){
+                compactVisible=state=="true";Layout();
+                if(!compactVisible)await ApplyMode();
+            }
+        }
         catch(InvalidOperationException){}
         finally{checking=false;}
     }
     void SetMode(int m){
         StopMoving();
         if(m==0||m==2){voiceRequested=false;StopSpeech();showCard=m==2;}
+        if(m!=1||mode!=1)compactVisible=false;
         mode=m;bodyOnly=false;Layout();ArmFold();
         if(m==0){if(ready)Dispatcher.BeginInvoke(new Action(async delegate{await ApplyMode();}));return;}
         if(m!=2)Activate();
@@ -114,7 +128,7 @@ partial class Pet : Window {
     }
     void Toggle(){SetMode(mode==0||mode==2?1:showCard?2:0);}
     void Go(){
-        ready=false;attempt++;Info("正在连接 Dot…");
+        ready=false;compactVisible=false;attempt++;Info("正在连接 Dot…");
         SetMode(1);
         if(init){if(AtHome())view.Reload();else view.CoreWebView2.Navigate(Chat);}
     }
@@ -154,7 +168,7 @@ partial class Pet : Window {
             c.NavigationStarting+=(s,e)=>{
                 if(testing&&e.Uri.StartsWith("data:text/html"))return;
                 if(!Allowed(e.Uri)){e.Cancel=true;return;}
-                hasFile=false;ready=false;attempt++;Info("正在连接 Dot…");
+                hasFile=false;ready=false;compactVisible=false;attempt++;Info("正在连接 Dot…");
             };
             c.SourceChanged+=(s,e)=>{
                 if(!testing&&!AtHome()&&mode!=3)Fail("未进入原私聊  ·  右键桌宠登录或重连");
@@ -276,6 +290,7 @@ partial class Pet : Window {
         await Task.Delay(1800);
         if(!bodyOnly||mode!=0){Application.Current.Shutdown(43);return;}
         SetMode(1);await Task.Delay(200);
+        if(!compactVisible||view.Visibility!=Visibility.Visible||view.DefaultBackgroundColor.A!=0){Application.Current.Shutdown(61);return;}
         bool single=stage.Height==48;
         await view.ExecuteScriptAsync("const field=document.querySelector('[data-pet-editor]');field.textContent='多行输入'.repeat(90);field.dispatchEvent(new Event('input',{bubbles:true}))");
         await Task.Delay(350);
@@ -426,12 +441,12 @@ partial class Pet : Window {
         card.BorderBrush=Hex("#505050");card.BorderThickness=new Thickness(1);card.Effect=Shadow();
         BuildCard();
         var inside=new Canvas{Background=Hex("#191919")};stage.Child=inside;root.Children.Add(stage);
-        view.DefaultBackgroundColor=System.Drawing.Color.FromArgb(255,25,25,25);
+        view.DefaultBackgroundColor=System.Drawing.Color.Transparent;
         inside.Children.Add(view);
         status.Foreground=Hex("#EAEAEA");status.FontSize=14;status.VerticalAlignment=VerticalAlignment.Center;
         status.HorizontalAlignment=HorizontalAlignment.Center;status.Text="正在连接 Dot…";
         cover.Child=status;cover.Background=Hex("#191919");cover.Cursor=Cursors.Hand;inside.Children.Add(cover);
-        cover.MouseLeftButtonUp+=delegate{if(mic!=null){FinishSpeech();}else if(draft!=null){draft=null;Layout();}else if(!ready)Go();};
+        cover.MouseLeftButtonUp+=async delegate{if(mic!=null){FinishSpeech();}else if(draft!=null){draft=null;Layout();}else if(!ready)Go();else if(!compactVisible)await ApplyMode();};
         timer.Tick+=Tick;Play(Idle);Layout();AttachFold();
         PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape&&mode>0&&mode!=4){SetMode(mode==1&&showCard?2:0);e.Handled=true;}};
         Closed+=delegate{closed=true;syncTimer.Stop();locomotion.Stop();StopMoving();foldTimer.Stop();timer.Stop();StopSpeech();TrayCleanup();view.Dispose();};
